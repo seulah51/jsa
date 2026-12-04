@@ -410,6 +410,17 @@ def init_db() -> None:
             )
             """
         )
+        # 화면에서 임시저장한 부서/월: 이월 건은 이미 화면에 채워진 뒤 저장된 것이므로
+        # (담당자가 지운 이월 건 포함) 임시저장 불러오기 때 이월 자동채움을 다시 하지 않는다.
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS draft_carry_applied (
+                department TEXT NOT NULL,
+                year_month TEXT NOT NULL,
+                PRIMARY KEY (department, year_month)
+            )
+            """
+        )
         conn.commit()
 
 
@@ -1209,6 +1220,14 @@ def new_plan():
                     """,
                     (department, year_month),
                 )
+                # 화면에서 저장 = 이월 건 반영(또는 담당자가 삭제)이 끝난 상태로 표시
+                cursor.execute(
+                    """
+                    INSERT INTO draft_carry_applied (department, year_month) VALUES (?, ?)
+                    ON CONFLICT (department, year_month) DO NOTHING
+                    """,
+                    (department, year_month),
+                )
                 cursor.executemany(
                     """
                     INSERT INTO fund_plans (
@@ -1359,6 +1378,10 @@ def new_plan():
             elif status_row == "closed":
                 closed_keys.append(key)
 
+        # 화면에서 임시저장한 부서/월 (불러올 때 이월 자동채움 생략)
+        cursor.execute("SELECT department, year_month FROM draft_carry_applied")
+        carry_applied_keys = [f"{r[0]}|{r[1]}" for r in cursor.fetchall()]
+
         # 이월 중단(완료) 계약 목록 (화면에서 해제할 수 있도록 표시)
         cursor.execute(
             "SELECT department, vendor_name, contract_amount FROM carry_stopped ORDER BY department, vendor_name"
@@ -1388,6 +1411,10 @@ def new_plan():
         submitted_keys=submitted_keys,
         closed_keys=closed_keys,
         carry_stopped_list=carry_stopped_list,
+        carry_applied_keys=carry_applied_keys,
+        loaded_draft_key=(
+            f"{department}|{selected_year_month}" if existing_rows else ""
+        ),
     )
 
 
@@ -1689,6 +1716,11 @@ def upload_plan_excel():
               AND year_month = ?
               AND status = 'draft'
             """,
+            (department, year_month),
+        )
+        # 엑셀로 교체된 임시저장은 이월 건이 없으므로, 불러올 때 이월 자동채움을 다시 하도록 한다.
+        cursor.execute(
+            "DELETE FROM draft_carry_applied WHERE department = ? AND year_month = ?",
             (department, year_month),
         )
         cursor.executemany(

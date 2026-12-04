@@ -469,6 +469,9 @@
 
       // 이월 계획 자동 입력: 현재 선택한 계획 월의 이전 달 + 부서 기준으로 필터링
       const carryOverPlans = {{ carry_over_plans|tojson|safe }};
+      // 화면에서 임시저장한 "부서|월" 목록 + 지금 불러온 임시저장의 "부서|월"
+      const carryAppliedKeys = {{ carry_applied_keys|tojson|safe }};
+      const loadedDraftKey = {{ loaded_draft_key|tojson|safe }};
 
       // 임시저장(draft)이 존재하는 "부서|월" 목록 (엑셀 업로드 교체 확인창 노출 판단)
       const draftKeys = {{ draft_keys|tojson|safe }};
@@ -653,6 +656,7 @@
         //  - 중복 배치 방지용 키 수집
         //  - 이월 후보와 일치하면 그 행에도 누적지급/남은잔액 요약 표시
         const filledKeys = new Set();
+        let matchedCarry = false;
         rows.forEach((row) => {
           const idx = row.getAttribute('data-row-index');
           const v = row.querySelector('input[name="vendor_name_' + idx + '"]');
@@ -662,8 +666,24 @@
           const key = keyOf(v.value, d ? d.value : '', c ? c.value : '');
           filledKeys.add(key);
           const cand = candidateByKey.get(key);
-          if (cand) showCarrySummary(row, cand);
+          if (cand) {
+            showCarrySummary(row, cand);
+            matchedCarry = true;
+          }
         });
+
+        // 임시저장을 불러온 경우: 이월 건은 저장 전에 이미 채워졌고, 담당자가 지운 건은
+        // 이번 달에 처리하지 않는 건이므로 다시 채우지 않는다.
+        // (화면에서 저장한 임시저장이거나, 예전 임시저장 중 이월 건이 들어 있는 경우)
+        if (loadedDraftKey === curKey && (carryAppliedKeys.indexOf(curKey) !== -1 || matchedCarry)) {
+          if (carryOverInfo) {
+            carryOverInfo.textContent =
+              '이월 대상 기간: ' + minYm + ' ~ ' + maxYm + ' (임시저장 불러옴 — 지운 이월 건은 다시 채우지 않습니다. 이월 건은 다음 달로 계속 넘어갑니다)';
+          }
+          updateRowNumbers();
+          updateAddRowButtonState();
+          return;
+        }
 
         // 기존에 없는 이월 후보만 골라 빈 행에 순서대로 채운다.
         const toPlace = candidates.filter(
