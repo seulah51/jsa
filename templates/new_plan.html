@@ -223,6 +223,7 @@
                     class="block w-full rounded-md border border-slate-300 px-2 py-1 text-xs shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                     placeholder="예: 설비투자, 프로젝트 A 선금 등"
                   />
+                  <input type="hidden" name="contract_ref_{{ i }}" value="{{ (row.contract_ref or '') if row else '' }}" />
                   <div class="carry-summary mt-1 text-[10px] text-slate-500 hidden">
                     누적지급금액: <span class="carry-paid">-</span>원 / 남은잔액: <span class="carry-remaining">-</span>원
                   </div>
@@ -588,7 +589,7 @@
         // 가장 최근 year_month 하나만 남기도록 중복 제거한다. (내용은 단계별로 달라지므로 키에서 제외)
         const byContract = new Map();
         rawCandidates.forEach((p) => {
-          const key = [p.vendor_name || '', p.contract_amount || 0].join('||');
+          const key = [p.vendor_name || '', p.contract_amount || 0, p.contract_ref || ''].join('||');
           const existing = byContract.get(key);
           if (!existing || existing.year_month < p.year_month) {
             byContract.set(key, p);
@@ -623,13 +624,13 @@
 
         // 계약 키 생성기(업체명||내용||계약금액숫자) — 후보/행 비교에 동일하게 사용
         // 계약 식별 키: 업체명 + 계약금액 (내용은 계약금/중도금 등 단계별로 달라지므로 제외)
-        const keyOf = (vendor, desc, contract) =>
-          [(vendor || '').trim(), String(contract == null ? '' : contract).replace(/[^0-9]/g, '')].join('||');
+        const keyOf = (vendor, desc, contract, ref) =>
+          [(vendor || '').trim(), String(contract == null ? '' : contract).replace(/[^0-9]/g, ''), (ref || '').trim()].join('||');
 
         // 계약키 -> 이월 후보 매핑 (요약 표시용)
         const candidateByKey = new Map();
         candidates.forEach((plan) => {
-          candidateByKey.set(keyOf(plan.vendor_name, plan.description, plan.contract_amount), plan);
+          candidateByKey.set(keyOf(plan.vendor_name, plan.description, plan.contract_amount, plan.contract_ref), plan);
         });
 
         // 한 행에 이월 후보의 누적지급/남은잔액 요약을 표시한다.
@@ -663,7 +664,8 @@
           if (!v || !v.value.trim()) return;
           const c = row.querySelector('input[name="contract_amount_' + idx + '"]');
           const d = row.querySelector('input[name="description_' + idx + '"]');
-          const key = keyOf(v.value, d ? d.value : '', c ? c.value : '');
+          const rf = row.querySelector('input[name="contract_ref_' + idx + '"]');
+          const key = keyOf(v.value, d ? d.value : '', c ? c.value : '', rf ? rf.value : '');
           filledKeys.add(key);
           const cand = candidateByKey.get(key);
           if (cand) {
@@ -687,7 +689,7 @@
 
         // 기존에 없는 이월 후보만 골라 빈 행에 순서대로 채운다.
         const toPlace = candidates.filter(
-          (plan) => !filledKeys.has(keyOf(plan.vendor_name, plan.description, plan.contract_amount)),
+          (plan) => !filledKeys.has(keyOf(plan.vendor_name, plan.description, plan.contract_amount, plan.contract_ref)),
         );
 
         let cursor = 0; // rows 배열 인덱스
@@ -718,6 +720,9 @@
           // 이월된 건은 계획금액을 비워 담당자가 이번 달 금액을 입력하게 한다.
           if (amountInput) amountInput.value = '';
           if (descInput) descInput.value = plan.description || '';
+          // 별도계약 표시를 이월 행이 이어받는다.
+          const refInput = row.querySelector('input[name="contract_ref_' + i + '"]');
+          if (refInput) refInput.value = plan.contract_ref || '';
           showCarrySummary(row, plan);
           cursor += 1;
         });

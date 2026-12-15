@@ -175,6 +175,9 @@
                 {% else %}
                   {% if plan["contract_amount"] is not none %}{{ "{:,.0f}".format(plan["contract_amount"]) }} 원{% else %}-{% endif %}
                 {% endif %}
+                {% if plan["contract_ref"] %}
+                  <span class="ml-1 inline-flex items-center rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 border border-violet-200" title="같은 업체·같은 계약금액의 다른 계약과 따로 계산합니다">별도계약</span>
+                {% endif %}
                 {% if plan["carry_stopped"] %}
                   <span class="ml-1 inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 border border-amber-200" title="잔액이 남아 있어도 다음 달로 이월되지 않습니다">이월중단</span>
                 {% endif %}

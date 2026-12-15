@@ -204,7 +204,8 @@ def compute_contract_payments(cursor, department: str | None = None) -> dict:
     (예: 7월 50만원 부품 구매 완료 후 11월에 또 50만원짜리 다른 구매)
     """
     sql = """
-        SELECT id, department, vendor_name, contract_amount, amount, registered_flag
+        SELECT id, department, vendor_name, contract_amount, amount, registered_flag,
+               COALESCE(contract_ref, '') AS contract_ref
         FROM fund_plans
         WHERE vendor_name IS NOT NULL AND contract_amount IS NOT NULL
     """
@@ -212,7 +213,7 @@ def compute_contract_payments(cursor, department: str | None = None) -> dict:
     if department is not None:
         sql += " AND department = ?"
         params = (department,)
-    sql += " ORDER BY department, vendor_name, contract_amount, year_month, id"
+    sql += " ORDER BY department, vendor_name, contract_amount, COALESCE(contract_ref, ''), year_month, id"
     cursor.execute(sql, params)
 
     row_cycle: dict[int, tuple] = {}
@@ -220,7 +221,8 @@ def compute_contract_payments(cursor, department: str | None = None) -> dict:
     state: dict[tuple, list] = {}  # key -> [회차번호, 회차 누적]
     for r in cursor.fetchall():
         contract = int(r["contract_amount"])
-        key = (r["department"], r["vendor_name"], contract)
+        # 별도계약(contract_ref) 표시가 있으면 같은 업체+금액이라도 다른 계약으로 본다.
+        key = (r["department"], r["vendor_name"], contract, r["contract_ref"] or "")
         st = state.setdefault(key, [0, 0])
         cycle_key = key + (st[0],)
         row_cycle[r["id"]] = cycle_key
@@ -231,6 +233,22 @@ def compute_contract_payments(cursor, department: str | None = None) -> dict:
             st[0] += 1
             st[1] = 0
     return {pid: cycle_paid[ck] for pid, ck in row_cycle.items()}
+
+
+def _ensure_contract_ref_column() -> None:
+    """fund_plans.contract_ref: 같은 업체+계약금액의 다른 계약을 구분하는 표시(별도계약).
+    비어 있으면 기존처럼 업체명+계약금액으로 계약을 식별한다."""
+    try:
+        with db_conn() as conn:
+            conn.cursor().execute(
+                "ALTER TABLE fund_plans ADD COLUMN IF NOT EXISTS contract_ref TEXT"
+            )
+    except Exception:  # noqa: BLE001  (로컬 sqlite 는 IF NOT EXISTS 미지원)
+        try:
+            with db_conn() as conn:
+                conn.cursor().execute("ALTER TABLE fund_plans ADD COLUMN contract_ref TEXT")
+        except Exception:  # noqa: BLE001  (이미 있음)
+            pass
 
 
 def get_month_deadline(department: str, year_month: str) -> dict | None:
@@ -428,6 +446,7 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-key-change-me")
 
 init_db()
+_ensure_contract_ref_column()
 
 
 def get_all_plans():
@@ -438,7 +457,7 @@ def get_all_plans():
         cursor = conn.cursor()
         cursor.execute(
             """
-            SELECT id, department, year_month, amount, deadline, vendor_name, description, contract_amount, registered_flag, carry_over, created_at
+            SELECT id, department, year_month, amount, deadline, vendor_name, description, contract_amount, registered_flag, carry_over, created_at, contract_ref
             FROM fund_plans
             ORDER BY year_month DESC, department ASC, id DESC
             """
@@ -565,7 +584,7 @@ def department_detail(department: str, year_month: str):
         cursor = conn.cursor()
         cursor.execute(
             """
-            SELECT id, department, year_month, amount, deadline, vendor_name, description, contract_amount, registered_flag, carry_over, created_at
+            SELECT id, department, year_month, amount, deadline, vendor_name, description, contract_amount, registered_flag, carry_over, created_at, contract_ref
             FROM fund_plans
             WHERE department = ? AND year_month = ?
             ORDER BY deadline ASC, id DESC
@@ -691,7 +710,7 @@ def export_department_plans(department: str, year_month: str):
             if all_scope:
                 cursor.execute(
                     """
-                    SELECT id, department, year_month, amount, deadline, vendor_name, description, contract_amount, registered_flag, carry_over, created_at
+                    SELECT id, department, year_month, amount, deadline, vendor_name, description, contract_amount, registered_flag, carry_over, created_at, contract_ref
                     FROM fund_plans
                     WHERE year_month = ?
                     ORDER BY department ASC, deadline ASC, id DESC
@@ -701,7 +720,7 @@ def export_department_plans(department: str, year_month: str):
             else:
                 cursor.execute(
                     """
-                    SELECT id, department, year_month, amount, deadline, vendor_name, description, contract_amount, registered_flag, carry_over, created_at
+                    SELECT id, department, year_month, amount, deadline, vendor_name, description, contract_amount, registered_flag, carry_over, created_at, contract_ref
                     FROM fund_plans
                     WHERE department = ? AND year_month = ?
                     ORDER BY deadline ASC, id DESC
@@ -1128,6 +1147,8 @@ def new_plan():
 
             registered_flag = 1 if registered_flag_raw == "on" else 0
             carry_over = 1 if carry_over_raw == "on" else 0
+            # 별도계약 표시 (이월 행이 원 계약에서 이어받음). 없으면 None.
+            contract_ref = request.form.get(f"contract_ref_{idx}", "").strip() or None
 
             # 보존용(관대) 파싱: 빈/오류 값은 기본값(계약금액 None, 계획금액 0)
             lenient_contract = None
@@ -1155,6 +1176,7 @@ def new_plan():
                     carry_over,
                     "draft",
                     now_str,
+                    contract_ref,
                 )
             )
 
@@ -1202,6 +1224,7 @@ def new_plan():
                             carry_over,
                             "submitted",
                             now_str,
+                            contract_ref,
                         )
                     )
 
@@ -1232,9 +1255,10 @@ def new_plan():
                     """
                     INSERT INTO fund_plans (
                         department, year_month, amount, deadline, vendor_name, description,
-                        contract_amount, registered_flag, carry_over, status, created_at
+                        contract_amount, registered_flag, carry_over, status, created_at,
+                        contract_ref
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     rows_to_insert,
                 )
@@ -1278,7 +1302,7 @@ def new_plan():
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT vendor_name, contract_amount, amount, description
+                SELECT vendor_name, contract_amount, amount, description, contract_ref
                 FROM fund_plans
                 WHERE department = ?
                   AND year_month = ?
@@ -1330,7 +1354,7 @@ def new_plan():
         cursor.execute(
             """
             SELECT id, year_month, department, vendor_name, description, contract_amount,
-                   amount, registered_flag, carry_over
+                   amount, registered_flag, carry_over, COALESCE(contract_ref, '') AS contract_ref
             FROM fund_plans
             WHERE
                 -- 임시저장(미제출)은 이월 대상에서 제외한다.
