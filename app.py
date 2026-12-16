@@ -629,6 +629,8 @@ def department_detail(department: str, year_month: str):
         data["remaining"] = remaining
         data["carry_stopped"] = (
             contract_amount is not None
+            # 별도계약(contract_ref) 표시된 건은 이월중단 대상이 아님
+            and not data.get("contract_ref")
             and (data.get("vendor_name"), int(contract_amount)) in stopped_contracts
         )
         enriched_plans.append(data)
@@ -1369,7 +1371,12 @@ def new_plan():
             contract = d.get("contract_amount")
             has_contract = contract is not None and int(contract) > 0
             # 이월 중단(완료) 처리된 계약은 제외한다.
-            if contract is not None and (d["department"], d["vendor_name"], int(contract)) in stopped_keys:
+            # (업체명+계약금액 기준. 별도계약 표시된 건은 따로 이월된다)
+            if (
+                contract is not None
+                and not d.get("contract_ref")
+                and (d["department"], d["vendor_name"], int(contract)) in stopped_keys
+            ):
                 continue
             if has_contract:
                 remaining = int(contract) - int(paid_by_plan.get(d["id"], 0))
