@@ -151,6 +151,15 @@
           <p class="text-xs text-slate-500">업체명·계약금액·계획금액은 필수입니다. 비어 있는 행은 자동으로 무시됩니다.</p>
           <button
             type="button"
+            id="carry-excel-btn"
+            data-url="{{ url_for('download_carry_excel') }}"
+            title="선택한 부서·계획 월의 이월 항목을 검토용 엑셀로 내려받습니다"
+            class="inline-flex items-center rounded-md border border-emerald-300 bg-white px-2 py-1 text-xs font-medium text-emerald-700 shadow-sm hover:bg-emerald-50"
+          >
+            이월항목 엑셀
+          </button>
+          <button
+            type="button"
             id="add-row-btn"
             class="inline-flex items-center rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50"
           >
@@ -757,6 +766,22 @@
       }
 
       // 엑셀 업로드: 위에서 선택한 부서/계획 월을 업로드 폼에 함께 전송
+      const carryExcelBtn = document.getElementById('carry-excel-btn');
+      if (carryExcelBtn) {
+        carryExcelBtn.addEventListener('click', function () {
+          const dept = departmentSelect ? departmentSelect.value : '';
+          const ym = monthInput ? monthInput.value : '';
+          if (!dept || !ym) {
+            alert('부서와 계획 월을 먼저 선택해 주세요.');
+            return;
+          }
+          window.location.href =
+            carryExcelBtn.dataset.url +
+            '?department=' + encodeURIComponent(dept) +
+            '&year_month=' + encodeURIComponent(ym);
+        });
+      }
+
       const uploadForm = document.getElementById('excel-upload-form');
       const uploadDeptField = document.getElementById('upload-department');
       const uploadYmField = document.getElementById('upload-year-month');

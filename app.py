@@ -1079,6 +1079,76 @@ def update_plan_flags(department: str, year_month: str):
     return redirect(url_for("department_detail", department=department, year_month=year_month))
 
 
+def load_carry_over_plans() -> list[dict]:
+    """이월 후보 원본(전 부서/전 월): 이월 체크된 건 + 등록된 건 중 계약 잔액이 남은 건.
+    부서/계획월 필터와 계약별 중복 제거는 select_carry_candidates 에서 한다."""
+    with db_conn() as conn:
+        cursor = conn.cursor()
+        # 계약 회차별 누적지급 (완료된 계약 뒤에 같은 업체+금액으로 새로 올린 건은 새 계약)
+        paid_by_plan = compute_contract_payments(cursor)
+        cursor.execute(
+            "SELECT department, vendor_name, contract_amount FROM carry_stopped"
+        )
+        stopped_keys = {(r[0], r[1], int(r[2])) for r in cursor.fetchall()}
+        cursor.execute(
+            """
+            SELECT id, year_month, department, vendor_name, description, contract_amount,
+                   amount, registered_flag, carry_over, COALESCE(contract_ref, '') AS contract_ref
+            FROM fund_plans
+            WHERE
+                -- 임시저장(미제출)은 이월 대상에서 제외한다.
+                status <> 'draft'
+                AND (carry_over = 1 OR registered_flag = 1)
+            ORDER BY year_month DESC, department ASC, vendor_name ASC, description ASC, id ASC
+            """
+        )
+        carry_over_plans = []
+        for row in cursor.fetchall():
+            d = dict(row)
+            contract = d.get("contract_amount")
+            has_contract = contract is not None and int(contract) > 0
+            # 이월 중단(완료) 처리된 계약은 제외한다.
+            # (업체명+계약금액 기준. 별도계약 표시된 건은 따로 이월된다)
+            if (
+                contract is not None
+                and not d.get("contract_ref")
+                and (d["department"], d["vendor_name"], int(contract)) in stopped_keys
+            ):
+                continue
+            if has_contract:
+                remaining = int(contract) - int(paid_by_plan.get(d["id"], 0))
+            else:
+                remaining = int(d.get("amount") or 0)
+            # 명시적으로 '이월' 체크된 건, 또는 등록된 건 중 계약 잔액이 남은 건
+            if not (d["carry_over"] == 1 or (d["registered_flag"] == 1 and has_contract)):
+                continue
+            if remaining <= 0:
+                continue
+            d["remaining_amount"] = remaining
+            for k in ("id", "registered_flag", "carry_over"):
+                d.pop(k, None)
+            carry_over_plans.append(d)
+    return carry_over_plans
+
+
+def select_carry_candidates(plans: list[dict], department: str, year_month: str) -> list[dict]:
+    """등록 화면 자동채움과 같은 규칙으로 해당 부서/계획월의 이월 후보를 고른다.
+    (선택 월 이전 건 중 계약(업체명+계약금액+별도계약)별 가장 최근 월 1건, 월/업체/내용 순 정렬)
+    ※ templates/new_plan.html 의 applyCarryOver 와 규칙을 같게 유지할 것."""
+    by_contract: dict[tuple, dict] = {}
+    for p in plans:
+        if p["department"] != department or not (p["year_month"] < year_month):
+            continue
+        key = (p.get("vendor_name") or "", p.get("contract_amount") or 0, p.get("contract_ref") or "")
+        existing = by_contract.get(key)
+        if existing is None or existing["year_month"] < p["year_month"]:
+            by_contract[key] = p
+    return sorted(
+        by_contract.values(),
+        key=lambda p: (p["year_month"], p.get("vendor_name") or "", p.get("description") or ""),
+    )
+
+
 @app.route("/plans/new", methods=["GET", "POST"])
 def new_plan():
     if request.method == "POST":
@@ -1345,52 +1415,7 @@ def new_plan():
 
     # 이월 표시된 계획 + 잔액이 남아있는 계약의 계획들을 불러와서,
     # 화면에서 선택한 부서/계획 월 기준으로 필터링해 사용한다.
-    with db_conn() as conn:
-        cursor = conn.cursor()
-        # 계약 회차별 누적지급 (완료된 계약 뒤에 같은 업체+금액으로 새로 올린 건은 새 계약)
-        paid_by_plan = compute_contract_payments(cursor)
-        cursor.execute(
-            "SELECT department, vendor_name, contract_amount FROM carry_stopped"
-        )
-        stopped_keys = {(r[0], r[1], int(r[2])) for r in cursor.fetchall()}
-        cursor.execute(
-            """
-            SELECT id, year_month, department, vendor_name, description, contract_amount,
-                   amount, registered_flag, carry_over, COALESCE(contract_ref, '') AS contract_ref
-            FROM fund_plans
-            WHERE
-                -- 임시저장(미제출)은 이월 대상에서 제외한다.
-                status <> 'draft'
-                AND (carry_over = 1 OR registered_flag = 1)
-            ORDER BY year_month DESC, department ASC, vendor_name ASC, description ASC, id ASC
-            """
-        )
-        carry_over_plans = []
-        for row in cursor.fetchall():
-            d = dict(row)
-            contract = d.get("contract_amount")
-            has_contract = contract is not None and int(contract) > 0
-            # 이월 중단(완료) 처리된 계약은 제외한다.
-            # (업체명+계약금액 기준. 별도계약 표시된 건은 따로 이월된다)
-            if (
-                contract is not None
-                and not d.get("contract_ref")
-                and (d["department"], d["vendor_name"], int(contract)) in stopped_keys
-            ):
-                continue
-            if has_contract:
-                remaining = int(contract) - int(paid_by_plan.get(d["id"], 0))
-            else:
-                remaining = int(d.get("amount") or 0)
-            # 명시적으로 '이월' 체크된 건, 또는 등록된 건 중 계약 잔액이 남은 건
-            if not (d["carry_over"] == 1 or (d["registered_flag"] == 1 and has_contract)):
-                continue
-            if remaining <= 0:
-                continue
-            d["remaining_amount"] = remaining
-            for k in ("id", "registered_flag", "carry_over"):
-                d.pop(k, None)
-            carry_over_plans.append(d)
+    carry_over_plans = load_carry_over_plans()
 
     # 부서/월별 기존 자금계획 상태(임시저장/최종제출/마감)를 화면 안내용으로 수집한다.
     # (엑셀 업로드 교체 확인창 + 부서 선택 시 기존 건 안내에 사용)
@@ -1562,6 +1587,95 @@ def download_plan_template():
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
     response.headers["Content-Disposition"] = "attachment; filename=fund_plan_template.xlsx"
+    return response
+
+
+@app.route("/plans/carry_excel")
+def download_carry_excel():
+    """등록 화면에 나타나는 이월 항목(선택 부서/계획월)을 검토용 엑셀로 내려받는다.
+    업로드용 양식이 아니다 (별도계약 표시 등이 업로드로는 유지되지 않음)."""
+    from urllib.parse import quote
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
+
+    department = (request.args.get("department") or "").strip()
+    year_month = (request.args.get("year_month") or "").strip()
+    if not department or not year_month:
+        flash("부서와 계획 월을 먼저 선택하세요.", "error")
+        return redirect(url_for("new_plan"))
+
+    candidates = select_carry_candidates(load_carry_over_plans(), department, year_month)
+    dept_name = get_department_display_name_map().get(department, department)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "이월항목"
+    headers = ["No", "최근 계획월", "업체명", "내용", "계약금액", "누적지급", "남은잔액", "비고"]
+    ncol = len(headers)
+
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncol)
+    ws["A1"].value = f"{dept_name} {year_month} 자금계획 이월항목 (검토용)"
+    ws["A1"].font = Font(size=14, bold=True)
+    ws.row_dimensions[1].height = 26
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=ncol)
+    ws["A2"].value = (
+        f"※ {datetime.now().strftime('%Y-%m-%d %H:%M')} 기준. 등록 화면 자동 이월과 같은 목록입니다. "
+        "검토용 파일이며, 이 파일을 그대로 엑셀 업로드하지 마세요(중복 등록됨)."
+    )
+    ws["A2"].font = Font(size=9, color="666666")
+
+    header_fill = PatternFill(start_color="4F46E5", end_color="4F46E5", fill_type="solid")
+    thin = Side(style="thin", color="CBD5E1")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    for ci, h in enumerate(headers, start=1):
+        cell = ws.cell(row=4, column=ci, value=h)
+        cell.fill = header_fill
+        cell.font = Font(color="FFFFFF", bold=True)
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = border
+
+    r = 5
+    totals = [0, 0, 0]
+    for i, p in enumerate(candidates, start=1):
+        contract = p.get("contract_amount")
+        remaining = int(p.get("remaining_amount") or 0)
+        paid = max(int(contract) - remaining, 0) if contract is not None else None
+        note = "별도계약" if p.get("contract_ref") else ""
+        values = [i, p["year_month"], p.get("vendor_name") or "", p.get("description") or "",
+                  int(contract) if contract is not None else None, paid, remaining, note]
+        for ci, v in enumerate(values, start=1):
+            cell = ws.cell(row=r, column=ci, value=v)
+            cell.border = border
+            if ci in (5, 6, 7):
+                cell.number_format = "#,##0"
+        totals[0] += int(contract or 0)
+        totals[1] += int(paid or 0)
+        totals[2] += remaining
+        r += 1
+
+    ws.cell(row=r, column=4, value=f"합계 ({len(candidates)}건)").font = Font(bold=True)
+    for ci, v in zip((5, 6, 7), totals):
+        cell = ws.cell(row=r, column=ci, value=v)
+        cell.number_format = "#,##0"
+        cell.font = Font(bold=True)
+    for ci in range(1, ncol + 1):
+        ws.cell(row=r, column=ci).border = border
+        ws.cell(row=r, column=ci).fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+
+    for col, width in {"A": 6, "B": 12, "C": 18, "D": 60, "E": 16, "F": 16, "G": 16, "H": 10}.items():
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "A5"
+
+    output = io.BytesIO()
+    wb.save(output)
+    filename = f"이월항목_{dept_name}_{year_month}.xlsx"
+    response = Response(
+        output.getvalue(),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    response.headers["Content-Disposition"] = (
+        f"attachment; filename=carry_{year_month}.xlsx; filename*=UTF-8''{quote(filename)}"
+    )
     return response
 
 
