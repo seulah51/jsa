@@ -155,6 +155,42 @@
             >
               이월 대상 목록 엑셀 다운로드
             </button>
+            {% if not is_closed and not is_register_deadline_over %}
+            <button
+              type="button"
+              id="carry-pick-btn"
+              data-url="{{ url_for('carry_candidates_json') }}"
+              title="이월 후보(잔액 남은 계약) 중에서 골라 빈 행에 추가합니다"
+              class="inline-flex items-center whitespace-nowrap rounded border border-indigo-300 bg-white px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+            >
+              이월 후보에서 골라 추가
+            </button>
+            {% endif %}
+          </div>
+          <div id="carry-pick-panel" class="hidden mt-1 rounded-md border border-indigo-200 bg-indigo-50/40 p-2 text-xs">
+            <div class="mb-1 flex items-center justify-between gap-2">
+              <span class="font-medium text-slate-700">이월 후보 선택 <span class="font-normal text-slate-500">(체크한 건이 빈 행에 채워집니다. 계획금액은 직접 입력)</span></span>
+              <span class="flex gap-1">
+                <button type="button" id="carry-pick-add" class="rounded bg-indigo-600 px-2 py-0.5 font-semibold text-white hover:bg-indigo-700">선택한 건 추가</button>
+                <button type="button" id="carry-pick-close" class="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-600 hover:bg-slate-50">닫기</button>
+              </span>
+            </div>
+            <div class="max-h-64 overflow-y-auto rounded border border-slate-200 bg-white">
+              <table class="min-w-full text-[11px]">
+                <thead class="sticky top-0 bg-slate-50 text-slate-500">
+                  <tr>
+                    <th class="w-8 px-2 py-1"><input type="checkbox" id="carry-pick-all" /></th>
+                    <th class="px-2 py-1 text-left">최근월</th>
+                    <th class="px-2 py-1 text-left">업체명</th>
+                    <th class="px-2 py-1 text-left">내용</th>
+                    <th class="px-2 py-1 text-right">계약금액</th>
+                    <th class="px-2 py-1 text-right">남은잔액</th>
+                    <th class="px-2 py-1 text-left">상태</th>
+                  </tr>
+                </thead>
+                <tbody id="carry-pick-body"></tbody>
+              </table>
+            </div>
           </div>
           <details id="carry-stopped-info" class="hidden text-[11px] text-slate-600">
             <summary class="cursor-pointer select-none text-slate-500 hover:text-slate-700"></summary>
@@ -577,6 +613,56 @@
         }
       }
 
+      // 한 행에 이월 후보의 누적지급/남은잔액 요약을 표시한다.
+      function showCarrySummary(row, plan) {
+        // 이월 행 표시 + "이월중단" 버튼 노출 (계약 식별값 저장)
+        row.dataset.carryVendor = plan.vendor_name || '';
+        row.dataset.carryContract = plan.contract_amount != null ? String(plan.contract_amount) : '';
+        const stopBtn = row.querySelector('.carry-stop-btn');
+        if (isAdmin && stopBtn && plan.vendor_name && plan.contract_amount != null) stopBtn.classList.remove('hidden');
+        const summaryDiv = row.querySelector('.carry-summary');
+        const paidSpan = row.querySelector('.carry-paid');
+        const remainingSpan = row.querySelector('.carry-remaining');
+        if (summaryDiv && paidSpan && remainingSpan && plan.contract_amount != null && plan.remaining_amount != null) {
+          const contract = Number(plan.contract_amount) || 0;
+          const remaining = Number(plan.remaining_amount) || 0;
+          const paid = Math.max(contract - remaining, 0);
+          paidSpan.textContent = formatNumberWithCommas(String(paid));
+          remainingSpan.textContent = formatNumberWithCommas(String(remaining));
+          summaryDiv.classList.remove('hidden');
+        }
+      }
+
+      // 다음 빈 행(업체명 미입력)에 이월 후보 1건을 채운다. 빈 행이 없으면 false.
+      function fillCarryRow(plan) {
+        const row = rows.find((r) => {
+          const ri = r.getAttribute('data-row-index');
+          const vi = r.querySelector('input[name="vendor_name_' + ri + '"]');
+          return vi && !vi.value.trim();
+        });
+        if (!row) return false;
+        const i = row.getAttribute('data-row-index');
+        if (row.style.display === 'none') row.style.display = '';
+
+        const vendorInput = row.querySelector('input[name="vendor_name_' + i + '"]');
+        const contractInput = row.querySelector('input[name="contract_amount_' + i + '"]');
+        const amountInput = row.querySelector('input[name="amount_' + i + '"]');
+        const descInput = row.querySelector('input[name="description_' + i + '"]');
+
+        if (vendorInput) vendorInput.value = plan.vendor_name || '';
+        if (contractInput && plan.contract_amount != null) {
+          contractInput.value = formatNumberWithCommas(String(plan.contract_amount));
+        }
+        // 이월된 건은 계획금액을 비워 담당자가 이번 달 금액을 입력하게 한다.
+        if (amountInput) amountInput.value = '';
+        if (descInput) descInput.value = plan.description || '';
+        // 별도계약 표시를 이월 행이 이어받는다.
+        const refInput = row.querySelector('input[name="contract_ref_' + i + '"]');
+        if (refInput) refInput.value = plan.contract_ref || '';
+        showCarrySummary(row, plan);
+        return true;
+      }
+
       function applyCarryOver() {
         // 마감/등록마감 지난 폼은 읽기 전용이므로 자동 채움하지 않는다.
         if (isClosed || isEditDeadlineOver) return;
@@ -652,25 +738,6 @@
           candidateByKey.set(keyOf(plan.vendor_name, plan.description, plan.contract_amount, plan.contract_ref), plan);
         });
 
-        // 한 행에 이월 후보의 누적지급/남은잔액 요약을 표시한다.
-        function showCarrySummary(row, plan) {
-          // 이월 행 표시 + "이월중단" 버튼 노출 (계약 식별값 저장)
-          row.dataset.carryVendor = plan.vendor_name || '';
-          row.dataset.carryContract = plan.contract_amount != null ? String(plan.contract_amount) : '';
-          const stopBtn = row.querySelector('.carry-stop-btn');
-          if (isAdmin && stopBtn && plan.vendor_name && plan.contract_amount != null) stopBtn.classList.remove('hidden');
-          const summaryDiv = row.querySelector('.carry-summary');
-          const paidSpan = row.querySelector('.carry-paid');
-          const remainingSpan = row.querySelector('.carry-remaining');
-          if (summaryDiv && paidSpan && remainingSpan && plan.contract_amount != null && plan.remaining_amount != null) {
-            const contract = Number(plan.contract_amount) || 0;
-            const remaining = Number(plan.remaining_amount) || 0;
-            const paid = Math.max(contract - remaining, 0);
-            paidSpan.textContent = formatNumberWithCommas(String(paid));
-            remainingSpan.textContent = formatNumberWithCommas(String(remaining));
-            summaryDiv.classList.remove('hidden');
-          }
-        }
 
         // 이미 채워진 행(임시저장/업로드 등)을 훑어:
         //  - 중복 배치 방지용 키 수집
@@ -711,39 +778,8 @@
           (plan) => !filledKeys.has(keyOf(plan.vendor_name, plan.description, plan.contract_amount, plan.contract_ref)),
         );
 
-        let cursor = 0; // rows 배열 인덱스
         toPlace.forEach((plan) => {
-          // 다음 빈 행(업체명 미입력) 찾기
-          while (cursor < rows.length) {
-            const r = rows[cursor];
-            const ri = r.getAttribute('data-row-index');
-            const vi = r.querySelector('input[name="vendor_name_' + ri + '"]');
-            if (vi && !vi.value.trim()) break;
-            cursor += 1;
-          }
-          if (cursor >= rows.length) return; // 더 이상 빈 행 없음
-
-          const row = rows[cursor];
-          const i = row.getAttribute('data-row-index');
-          if (row.style.display === 'none') row.style.display = '';
-
-          const vendorInput = row.querySelector('input[name="vendor_name_' + i + '"]');
-          const contractInput = row.querySelector('input[name="contract_amount_' + i + '"]');
-          const amountInput = row.querySelector('input[name="amount_' + i + '"]');
-          const descInput = row.querySelector('input[name="description_' + i + '"]');
-
-          if (vendorInput) vendorInput.value = plan.vendor_name || '';
-          if (contractInput && plan.contract_amount != null) {
-            contractInput.value = formatNumberWithCommas(String(plan.contract_amount));
-          }
-          // 이월된 건은 계획금액을 비워 담당자가 이번 달 금액을 입력하게 한다.
-          if (amountInput) amountInput.value = '';
-          if (descInput) descInput.value = plan.description || '';
-          // 별도계약 표시를 이월 행이 이어받는다.
-          const refInput = row.querySelector('input[name="contract_ref_' + i + '"]');
-          if (refInput) refInput.value = plan.contract_ref || '';
-          showCarrySummary(row, plan);
-          cursor += 1;
+          fillCarryRow(plan);
         });
 
         updateRowNumbers();
@@ -776,6 +812,123 @@
       }
 
       // 엑셀 업로드: 위에서 선택한 부서/계획 월을 업로드 폼에 함께 전송
+      // ── 이월 후보에서 골라 추가 ──
+      const carryPickBtn = document.getElementById('carry-pick-btn');
+      const carryPickPanel = document.getElementById('carry-pick-panel');
+      const carryPickBody = document.getElementById('carry-pick-body');
+      const carryPickAll = document.getElementById('carry-pick-all');
+      let carryPickItems = [];
+      const pickKey = (vendor, contract, ref) =>
+        [(vendor || '').trim(), String(contract == null ? '' : contract).replace(/[^0-9]/g, ''), (ref || '').trim()].join('||');
+      function formKeys() {
+        const keys = new Set();
+        rows.forEach((row) => {
+          const idx = row.getAttribute('data-row-index');
+          const v = row.querySelector('input[name="vendor_name_' + idx + '"]');
+          if (!v || !v.value.trim()) return;
+          const c = row.querySelector('input[name="contract_amount_' + idx + '"]');
+          const rf = row.querySelector('input[name="contract_ref_' + idx + '"]');
+          keys.add(pickKey(v.value, c ? c.value : '', rf ? rf.value : ''));
+        });
+        return keys;
+      }
+      function renderCarryPick() {
+        const inForm = formKeys();
+        carryPickBody.innerHTML = '';
+        if (!carryPickItems.length) {
+          carryPickBody.innerHTML = '<tr><td colspan="7" class="px-2 py-3 text-center text-slate-400">이월 후보가 없습니다.</td></tr>';
+          return;
+        }
+        carryPickItems.forEach((it, n) => {
+          const already = inForm.has(pickKey(it.vendor_name, it.contract_amount, it.contract_ref));
+          const tr = document.createElement('tr');
+          tr.className = 'border-t border-slate-100' + (already || it.in_month ? ' text-slate-400' : '');
+          const status = already ? '화면에 있음' : it.in_month ? '이번 달 이미 등록' : '';
+          const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+          tr.innerHTML =
+            '<td class="px-2 py-1 text-center"><input type="checkbox" class="carry-pick-cb" data-n="' + n + '"' + (already ? ' disabled' : '') + '></td>' +
+            '<td class="px-2 py-1">' + esc(it.year_month) + '</td>' +
+            '<td class="px-2 py-1 whitespace-nowrap">' + esc(it.vendor_name) +
+            (it.contract_ref ? ' <span class="rounded bg-violet-100 px-1 text-violet-700">별도계약</span>' : '') + '</td>' +
+            '<td class="px-2 py-1">' + esc(it.description) + '</td>' +
+            '<td class="px-2 py-1 text-right whitespace-nowrap">' + formatNumberWithCommas(String(it.contract_amount ?? '')) + '</td>' +
+            '<td class="px-2 py-1 text-right whitespace-nowrap">' + formatNumberWithCommas(String(it.remaining_amount)) + '</td>' +
+            '<td class="px-2 py-1 whitespace-nowrap">' + status + '</td>';
+          carryPickBody.appendChild(tr);
+        });
+        if (carryPickAll) carryPickAll.checked = false;
+      }
+      if (carryPickBtn && carryPickPanel) {
+        carryPickBtn.addEventListener('click', function () {
+          const dept = departmentSelect ? departmentSelect.value : '';
+          const ym = monthInput ? monthInput.value : '';
+          if (!dept || !ym) {
+            alert('부서와 계획 월을 먼저 선택해 주세요.');
+            return;
+          }
+          fetch(carryPickBtn.dataset.url + '?department=' + encodeURIComponent(dept) + '&year_month=' + encodeURIComponent(ym))
+            .then((r) => r.json())
+            .then((res) => {
+              if (!res || !res.ok) {
+                alert((res && res.error) || '이월 후보를 불러오지 못했습니다.');
+                return;
+              }
+              carryPickItems = res.items || [];
+              renderCarryPick();
+              carryPickPanel.classList.remove('hidden');
+            })
+            .catch(() => alert('이월 후보를 불러오지 못했습니다.'));
+        });
+        document.getElementById('carry-pick-close').addEventListener('click', function () {
+          carryPickPanel.classList.add('hidden');
+        });
+        if (carryPickAll) {
+          carryPickAll.addEventListener('change', function () {
+            carryPickBody.querySelectorAll('.carry-pick-cb:not(:disabled)').forEach((cb) => {
+              const it = carryPickItems[Number(cb.dataset.n)];
+              // 전체선택은 이번 달에 이미 등록된 건은 빼고 고른다 (중복 방지)
+              cb.checked = carryPickAll.checked && !(it && it.in_month);
+            });
+          });
+        }
+        document.getElementById('carry-pick-add').addEventListener('click', function () {
+          const picked = Array.from(carryPickBody.querySelectorAll('.carry-pick-cb:checked')).map(
+            (cb) => carryPickItems[Number(cb.dataset.n)],
+          );
+          if (!picked.length) {
+            alert('추가할 건을 선택해 주세요.');
+            return;
+          }
+          const dup = picked.filter((it) => it.in_month);
+          if (dup.length) {
+            const ok = window.confirm(
+              '이번 달에 이미 등록된 계약이 ' + dup.length + '건 포함되어 있습니다.\n' +
+                dup.map((it) => '- ' + it.vendor_name + ' (' + formatNumberWithCommas(String(it.contract_amount)) + '원)').join('\n') +
+                '\n\n같은 달에 한 번 더 지급하는 경우에만 추가하세요. 계속할까요?',
+            );
+            if (!ok) return;
+          }
+          let added = 0;
+          for (const it of picked) {
+            if (!fillCarryRow(it)) {
+              alert('빈 행이 부족해 ' + added + '건만 추가했습니다. (최대 200건)');
+              break;
+            }
+            added += 1;
+          }
+          updateRowNumbers();
+          updateAddRowButtonState();
+          renderCarryPick();
+          if (added) {
+            carryPickPanel.classList.add('hidden');
+            const firstEmptyAmount = rows
+              .map((r) => r.querySelector('input[name="amount_' + r.getAttribute('data-row-index') + '"]'))
+              .find((inp) => inp && inp.offsetParent !== null && !inp.value && inp.closest('tr').querySelector('input[name^="vendor_name_"]').value);
+            if (firstEmptyAmount) firstEmptyAmount.focus();
+          }
+        });
+      }
+
       const carryExcelBtn = document.getElementById('carry-excel-btn');
       if (carryExcelBtn) {
         carryExcelBtn.addEventListener('click', function () {

@@ -1590,6 +1590,44 @@ def download_plan_template():
     return response
 
 
+@app.route("/plans/carry_candidates")
+def carry_candidates_json():
+    """등록 화면 '이월 후보에서 추가' 용: 해당 부서/계획월의 이월 후보 목록(JSON).
+    이미 그 달 계획에 같은 계약(업체명+계약금액+별도계약)이 있으면 in_month=True 로 표시한다."""
+    department = (request.args.get("department") or "").strip()
+    year_month = (request.args.get("year_month") or "").strip()
+    if not department or not year_month:
+        return {"ok": False, "error": "부서와 계획 월을 선택하세요."}, 400
+    candidates = select_carry_candidates(load_carry_over_plans(), department, year_month)
+    with db_conn() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT vendor_name, contract_amount, COALESCE(contract_ref, '') AS contract_ref
+            FROM fund_plans WHERE department = ? AND year_month = ?
+            """,
+            (department, year_month),
+        )
+        month_keys = {
+            (r[0] or "", int(r[1]) if r[1] is not None else None, r[2] or "")
+            for r in cursor.fetchall()
+        }
+    items = []
+    for p in candidates:
+        contract = p.get("contract_amount")
+        key = (p.get("vendor_name") or "", int(contract) if contract is not None else None, p.get("contract_ref") or "")
+        items.append({
+            "year_month": p["year_month"],
+            "vendor_name": p.get("vendor_name"),
+            "description": p.get("description"),
+            "contract_amount": int(contract) if contract is not None else None,
+            "contract_ref": p.get("contract_ref") or "",
+            "remaining_amount": int(p.get("remaining_amount") or 0),
+            "in_month": key in month_keys,
+        })
+    return {"ok": True, "items": items}
+
+
 @app.route("/plans/carry_excel")
 def download_carry_excel():
     """등록 화면에 나타나는 이월 항목(선택 부서/계획월)을 검토용 엑셀로 내려받는다.
